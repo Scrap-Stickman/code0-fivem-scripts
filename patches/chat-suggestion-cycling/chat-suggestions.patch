@@ -1,0 +1,163 @@
+--- a/html/App.ts
++++ b/html/App.ts
+@@ -76,6 +76,7 @@
+       removedSuggestions: [] as string[],
+       templates: { ...CONFIG.templates } as { [ key: string ]: string },
+       message: "",
++      suggestionIndex: -1,
+       messages: [] as Message[],
+       oldMessages: [] as string[],
+       oldMessagesIndex: -1,
+@@ -212,6 +213,7 @@
+     ON_OPEN() {
+       this.showInput = true;
+       this.showWindow = true;
++      this.suggestionIndex = -1;
+       if (this.showWindowTimer) {
+         clearTimeout(this.showWindowTimer);
+       }
+@@ -374,8 +376,23 @@
+     keyUp() {
+       this.resize();
+     },
++    currentSuggestionList(): Suggestion[] {
++      const child = this.$refs.suggestions as { currentSuggestions?: Suggestion[] } | undefined;
++      return (child && child.currentSuggestions) ? child.currentSuggestions : [];
++    },
+     keyDown(e: KeyboardEvent) {
++      const list = this.currentSuggestionList();
+       if (e.which === 38 || e.which === 40) {
++        if (list.length > 0) {
++          e.preventDefault();
++          const dir = e.which === 40 ? 1 : -1;
++          if (this.suggestionIndex < 0) {
++            this.suggestionIndex = dir > 0 ? 0 : list.length - 1;
++          } else {
++            this.suggestionIndex = (this.suggestionIndex + dir + list.length) % list.length;
++          }
++          return;
++        }
+         e.preventDefault();
+         this.moveOldMessageIndex(e.which === 38);
+       } else if (e.which == 33) {
+@@ -385,6 +402,12 @@
+         var buf = document.getElementsByClassName("chat-messages")[0];
+         buf.scrollTop = buf.scrollTop + 100;
+       } else if (e.which === 9) { // tab
++        if (list.length > 0 && !e.shiftKey && !e.altKey) {
++          e.preventDefault();
++          this.message = list[0].name;
++          this.suggestionIndex = -1;
++          return;
++        }
+         if (e.shiftKey || e.altKey) {
+           do {
+             --this.modeIdx;
+@@ -429,6 +452,13 @@
+       input.style.height = `${input.scrollHeight - paddingRemove}px`;
+     },
+     send() {
++      const list = this.currentSuggestionList();
++      if (list.length > 0 && this.suggestionIndex >= 0 && this.suggestionIndex < list.length) {
++        this.message = list[this.suggestionIndex].name;
++        this.suggestionIndex = -1;
++        this.resize();
++        return;
++      }
+       if (this.message !== "") {
+         post(
+           "http://chat/chatResult",
+@@ -454,6 +484,7 @@
+         post("http://chat/chatResult", JSON.stringify({ canceled }));
+       }
+       this.message = "";
++      this.suggestionIndex = -1;
+       this.showInput = false;
+       clearInterval(this.focusTimer);
+ 
+--- a/html/App.vue
++++ b/html/App.vue
+@@ -29,10 +29,11 @@
+                     @keyup.esc="hideInput"
+                     @keyup="keyUp"
+                     @keydown="keyDown"
++                    @input="suggestionIndex = -1"
+                     @keypress.enter.prevent="send">
+           </textarea>
+         </div>
+-        <suggestions :message="message" :suggestions="suggestions">
++        <suggestions ref="suggestions" :message="message" :suggestions="suggestions" :selected="suggestionIndex">
+         </suggestions>
+         <div class="chat-hide-state" v-show="showHideState">
+           {{hideStateString}}
+--- a/html/Suggestions.ts
++++ b/html/Suggestions.ts
+@@ -17,6 +17,10 @@
+     
+     suggestions: {
+       type: Array as PropType<Suggestion[]>
++    },
++    selected: {
++      type: Number,
++      default: -1
+     }
+   },
+   data() {
+@@ -27,13 +31,15 @@
+       if (this.message === '') {
+         return [];
+       }
++      const query = this.message.toLowerCase();
+       const currentSuggestions = this.suggestions.filter((s) => {
+-        if (!s.name.startsWith(this.message)) {
+-          const suggestionSplitted = s.name.split(' ');
+-          const messageSplitted = this.message.split(' ');
++        const name = s.name.toLowerCase();
++        if (!name.startsWith(query)) {
++          const suggestionSplitted = name.split(' ');
++          const messageSplitted = query.split(' ');
+           for (let i = 0; i < messageSplitted.length; i += 1) {
+             if (i >= suggestionSplitted.length) {
+-              return i < suggestionSplitted.length + s.params.length;
++              return i < suggestionSplitted.length + (s.params ? s.params.length : 0);
+             }
+             if (suggestionSplitted[i] !== messageSplitted[i]) {
+               return false;
+@@ -45,9 +51,9 @@
+ 
+       currentSuggestions.forEach((s) => {
+         // eslint-disable-next-line no-param-reassign
+-        s.disabled = !s.name.startsWith(this.message);
++        s.disabled = !s.name.toLowerCase().startsWith(query);
+ 
+-        s.params.forEach((p, index) => {
++        (s.params || []).forEach((p, index) => {
+           const wType = (index === s.params.length - 1) ? '.' : '\\S';
+           const regex = new RegExp(`${s.name} (?:\\w+ ){${index}}(?:${wType}*)$`, 'g');
+ 
+--- a/html/Suggestions.vue
++++ b/html/Suggestions.vue
+@@ -1,7 +1,7 @@
+ <template>
+     <div class="suggestions-wrap" v-show="currentSuggestions.length > 0">
+         <ul class="suggestions">
+-        <li class="suggestion" v-for="s in currentSuggestions" :key="s.name">
++        <li class="suggestion" v-for="(s, index) in currentSuggestions" :key="s.name" :class="{ active: index === selected }">
+             <p>
+             <span :class="{ 'disabled': s.disabled }">
+                 {{s.name}}
+--- a/html/index.css
++++ b/html/index.css
+@@ -157,4 +157,10 @@
+ 
+ .hidden.animated {
+   transition: opacity 1s;
+-}
+\ No newline at end of file
++}
++
++.suggestion.active {
++  background-color: rgba(255, 255, 255, 0.18);
++  border-radius: 2px;
++}
++
