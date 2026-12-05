@@ -15,43 +15,51 @@ Server config, keys, third-party/paid assets (maps, car models, texture packs, E
 
 ## Highlight: KnoWay robotaxi (`knoway_robotaxi`)
 
-Makes AI traffic feel like a real robotaxi network instead of a van that just drives around:
+Makes AI traffic feel like a real robotaxi network instead of a van that just drives around.
+This is the live server build: a van already in traffic can be "booked", or a fresh one
+joins out of sight and drives like normal traffic before it picks anyone up. Scenes are
+not spawned on the curb next to the player.
 
-- **Unstealable.** Ambient robotaxis are locked for players, flagged not-hotwirable, and a thief who gets into one is ejected. Doors are only unlocked briefly for NPC riders. Player-driven copies (spawned via a menu) stay normal.
+- **Unstealable.** Ambient and service robotaxis are locked for players, flagged not-hotwirable, and a thief who tries to get in is ejected. During the board/exit window doors are unlocked for NPCs only; the local player stays barred. A decorator (`knoway_svc`) tells other clients when that window is open. Player-driven copies (spawned via a menu) stay normal.
 - **Invisible, silent AI driver** (no pain/ambient speech, no gestures) so it reads as autonomous.
 - **Rear passengers** already seated in ~55% of ambient vans.
 - **Cleanup of parked spawns:** empty, nearly-stationary ambient vans are deleted so they only ever appear driving on roads.
-- **Curb pickup scenes:** periodically a van is placed at a safe curb 50–150 m from a player on a **non-highway** street (checked with node flags *and* a street-name filter), hazards on and handbrake held, while 1–2 NPC riders **walk up** to it and enter the rear seats with a real enter-vehicle task (force-seat fallback only if they get stuck).
-- **Trip + drop-off:** the van drives 200–700 m to a destination with normal, light-obeying driving, stops with hazards, riders get out and walk away, then the van drives off and despawns. If nobody shows up it cancels like a missed pickup.
-- Capped concurrency, cooldowns and "don't spam if 3 vans are nearby" guards keep it cheap.
+- **Gentle hazard pull-over.** Hazards come on first and stay on for a moment, then the van glides to a **city curb with a sidewalk** 30–80 m ahead (node flags *and* a street-name highway filter). Cruise speed is bled off at about 2.5 m/s² — no hard `SetVehicleForwardSpeed(0)` stop and no `TaskVehiclePark`. If the next curb is a highway or has no sidewalk, it keeps driving and tries again.
+- **Walk-in boarding, no teleport.** 1–2 riders spawn along the sidewalk and use `TaskEnterVehicle` only (they open the rear door and climb in). Anyone who cannot board walks back to the sidewalk; nobody is warped into a seat.
+- **Doors close before it leaves.** After riders are seated the script waits for their own close-door animation, then shuts any door that is still open. The van signals left, waits a beat, and merges back into traffic.
+- **Trip + drop-off.** The van drives 300–1100 m with normal, light-obeying driving. Near the destination it repeats the same hazards-first gentle pull-over, comes to a full stop, then riders exit normally, close the door, walk onto the sidewalk on the curb side (`TaskFollowNavMeshToCoord` + `GetSafeCoordForPed`) and wander off as regular pedestrians (`TaskWanderStandard`, then handed back to the game). The van locks again and drives away.
+- Capped concurrency, cooldowns and a streamed-van cap keep it cheap.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Scheduler
-    Scheduler --> FindCurb: chance roll passes\n(cooldown ok, < max scenes, player not on highway)
-    FindCurb --> Scheduler: no safe non-highway curb
-    FindCurb --> Waiting: spawn locked van + hidden driver\nhazards ON, handbrake
-    Waiting --> Boarding: riders walk up\n(door unlocked for NPCs)
-    Waiting --> Cancelled: timeout / no riders
-    Boarding --> Riding: riders seated in rear\n(force-seat if stuck)
-    Riding --> Arriving: drive to destination (200-700 m)\nobeying traffic lights
-    Arriving --> DropOff: hazards ON, stop
-    DropOff --> WalkAway: riders exit and walk off
-    WalkAway --> Despawn: van wanders off, scene cleaned up
-    Cancelled --> Despawn
-    Despawn --> Scheduler
+    Scheduler --> BookAmbient: book a van already in traffic
+    Scheduler --> FreshJoin: spawn out of sight and wander first
+    BookAmbient --> DropOff: already has riders
+    BookAmbient --> Pickup
+    FreshJoin --> Pickup
+    Pickup --> Signal: hazards ON first
+    Signal --> GentlePullOver: glide to a city curb\n(never a highway; needs a sidewalk)
+    GentlePullOver --> Boarding: riders walk from the sidewalk\nTaskEnterVehicle only, no warp
+    Boarding --> Missed: no-shows walk back to the sidewalk
+    Missed --> Merge: left blinker, back into traffic
+    Boarding --> Merge: wait for doors to close, left blinker
+    Merge --> Trip: 300-1100 m, obey lights
+    Trip --> DropOff: hazards first, gentle pull-over, full stop
+    DropOff --> WalkAway: exit, close the door,\nsidewalk navmesh, wander as a pedestrian
+    WalkAway --> Merge
+    DropOff --> Pickup: sometimes book another pickup after a drop
+    Merge --> Scheduler: scene released
 ```
 
-**Status:** this is the walk-in-boarding build as saved on my dev box. Later polish
-(gentler pull-over at drop-off, riders closing the door and joining the sidewalk NPC
-flow) was iterated live on the server and is not in this snapshot.
-
 Natives used (client only): `CreateVehicle`, `CreatePedInsideVehicle`, `SetVehicleDoorsLocked*`,
-`SetVehicleIndicatorLights`, `TaskGoToEntity`, `TaskEnterVehicle`, `TaskLeaveVehicle`,
-`TaskVehicleDriveToCoordLongrange`, `TaskVehicleDriveWander`, `GetNthClosestVehicleNodeWithHeading`,
-`GetVehicleNodeProperties`, `GetStreetNameAtCoord`, `SetPedIntoVehicle`, plus ped speech/animation
-suppression natives. Ped and vehicle scenes are owned by the nearby client (OneSync-compatible);
-there is no server code.
+`SetVehicleIndicatorLights`, `SetVehicleDoorShut`, `TaskEnterVehicle`, `TaskLeaveVehicle`,
+`TaskVehicleDriveToCoord`, `TaskVehicleDriveToCoordLongrange`, `TaskVehicleDriveWander`,
+`SetDriveTaskCruiseSpeed`, `GetNthClosestVehicleNodeWithHeading`, `GetVehicleNodeProperties`,
+`GetStreetNameAtCoord`, `GetRoadBoundaryUsingHeading`, `GetSafeCoordForPed`,
+`TaskFollowNavMeshToCoord`, `TaskWanderStandard`, `DecorSetInt` / `DecorGetInt`, plus ped
+speech/animation suppression natives. Ped and vehicle scenes are owned by the nearby client
+(OneSync-compatible); there is no server code.
 
 ## Other resources
 

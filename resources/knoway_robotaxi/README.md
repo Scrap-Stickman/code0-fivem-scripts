@@ -7,4 +7,4 @@ third-party and **not** included; stream it from another resource.
 See the top-level README for the behaviour overview and state-machine diagram.
 
 Tunables live in the `SERVICE` table near the top of `client.lua`
-(spawn chance, distances, cooldowns, timeouts, trip length).
+(spawn chance, distances, cooldowns, timeouts, trip length, deceleration).
