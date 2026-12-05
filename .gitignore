@@ -1,0 +1,4 @@
+snapshots.json
+*.bak
+__pycache__/
+dds/
